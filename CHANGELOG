@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 20260909
+
+0.13.2: ~ usage(): + --format, which has gone unprinted since 0.10.0.
+
+1. ~ bin/mercurial: + `-f, --format FORMAT` to the options usage() prints, and `mercurial status --format json` to its examples. The switch is bound in switches() and status branches on it twice, so json output has worked since 0.10.0 while the one place anyone would look to find it said nothing.
+2. ~ README.md: - the sentence recording that --format was absent from usage(), which it no longer is. The option table and the examples already documented the switch and stay as they are.
+3. ~ bin/mercurial: /0.13.1/0.13.2/, and the date.
+
+
 ## 20260821
 
 0.13.1: + LICENSE, and the README section naming it.

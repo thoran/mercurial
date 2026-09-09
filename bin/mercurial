@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 # mercurial
 
-# 20260821
-# 0.13.1
+# 20260909
+# 0.13.2
 
 require 'json'
 
@@ -307,12 +307,15 @@ def usage
   puts "      Config file (path, name, or partial match)"
   puts "  -r, --retain, --retain_endpoint"
   puts "      Keep current endpoint when switching DNS"
+  puts "  -f, --format FORMAT"
+  puts "      Give status as JSON rather than as plain text (json)"
   puts
   puts "Examples:"
   puts "  mercurial switch"
   puts "  mercurial switch --dns_servers 1.1.1.1,1.0.0.1"
   puts "  mercurial switch --config AU.vpn.mega.nz.conf"
   puts "  mercurial switch --dns_servers 1.1.1.1,1.0.0.1 --retain_endpoint"
+  puts "  mercurial status --format json"
 end
 # end commands
 

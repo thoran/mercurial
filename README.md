@@ -64,8 +64,6 @@ With no command, or with one it does not recognise, it prints its usage and exit
 | `-r`, `--retain`, `--retain_endpoint` | — | Keeps the current endpoint, for changing DNS alone |
 | `-f`, `--format` | `json` | Gives `status` as JSON rather than as plain text |
 
-`--format` is not among the options the script's own `usage()` prints, though it has been there since 0.10.0.
-
 ### 1. Bring the VPN up, or move it to another endpoint
 
 ```shell
