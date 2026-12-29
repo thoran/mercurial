@@ -63,6 +63,7 @@ With no command, or with one it does not recognise, it prints its usage and exit
 | `-c`, `--config` | country code, name, partial name, or path | Chooses the endpoint rather than taking one at random |
 | `-r`, `--retain`, `--retain_endpoint` | — | Keeps the current endpoint, for changing DNS alone |
 | `-f`, `--format` | `json` | Gives `status` as JSON rather than as plain text |
+| `-v`, `--verbose` | — | Shows each command run and its output, for `switch`, `up`, and `down` |
 
 ### 1. Bring the VPN up, or move it to another endpoint
 
@@ -73,10 +74,16 @@ $ mercurial up
 
 Where the VPN is already up, both take it down first and come back on a different endpoint — different because the configuration in use is excluded from the draw. Keep more than one configuration in `~/.config/wireguard`: where the only one there is the one already up, the draw comes back empty and `File.join` raises a `TypeError` rather than saying so.
 
-Once the VPN is up, the last line says which endpoint it is on, giving the country, the endpoint, and the configuration's filename. The country is left out where neither the endpoint nor the filename gives one:
+Once the VPN is up, it says which endpoint it is on, giving the country, the endpoint, and the configuration's filename. The country is left out where neither the endpoint nor the filename gives one:
 
 ```
 AU: vpnau10001.vpn.example.com (vpn-1.conf)
+```
+
+That is all it prints, unless something fails, when the output of the command which failed is shown. `--verbose` shows the commands which bring the VPN down and up, their output, and what is being cleaned up:
+
+```shell
+$ mercurial switch --verbose
 ```
 
 ### 2. Choose the endpoint yourself
@@ -130,7 +137,7 @@ Plain text is the default, and gives the same line as a switch ends with, and th
 $ mercurial down
 ```
 
-Where nothing is up, this does nothing at all.
+It says `The VPN is down.` once it is. Where nothing is up, this does nothing at all.
 
 ## Notes
 

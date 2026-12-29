@@ -2,6 +2,21 @@
 
 ## 20261231
 
+0.15.0: ~ switch(), ~ down(): The commands run and their output are shown only with --verbose, or where a command fails.
+
+1. ~ main(): down calls take_down().
+2. + take_down(): Says that the VPN is down, once it is.
+3. ~ switches(): + -v, --verbose
+4. ~ load_wireguard_config(), ~ unload_wireguard_config(), ~ cleanup_stuck_wg_quick_processes(): /run()/run_command()/
+5. ~ remove_wireguard_interfaces(), ~ cleanup_stuck_wg_quick_processes(), ~ with_lock(), ~ down(): /puts/puts_if_verbose()/ for what is being cleaned up.
+6. + run_command(), + run_quietly(): The output is kept in a temporary file, and shown on stderr where the command fails.
+7. + puts_if_verbose(), + verbose?()
+8. ~ usage(): + --verbose, + an example of it.
+9. ~ test/mercurial_test.rb: + tests for run_command(), puts_if_verbose(), and take_down(); ~ FakeSwitches: + verbose?
+10. ~ README.md: ~ the options table, ~ Usage sections 1 and 6.
+11. ~ bin/mercurial: /0.14.1/0.15.0/, and the date.
+
+
 0.14.1: ~ switch(): --retain_endpoint keeps the endpoint, rather than one being picked at random.
 
 1. ~ switch(): The current configuration is read before the cleanup. It was read afterwards, and only where the VPN was up, which the cleanup had by then taken down.

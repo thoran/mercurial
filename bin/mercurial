@@ -2,9 +2,10 @@
 # mercurial
 
 # 20261231
-# 0.14.1
+# 0.15.0
 
 require 'json'
+require 'tempfile'
 
 require 'Kernel/require_gem'
 require_gem 'fileutils'
@@ -16,6 +17,34 @@ require 'Kernel/run'
 require 'MacOS/IfConfig'
 require 'MacOS/VPN'
 require 'File/self.grep'
+
+# begin output helpers
+def verbose?
+  switches.verbose?
+end
+
+def puts_if_verbose(message)
+  puts message if verbose?
+end
+
+# The output goes to a file rather than a pipe, since what wg-quick leaves running could hold a pipe open.
+def run_quietly(*command, raise_on_failure: true)
+  Tempfile.create('mercurial') do |output|
+    success = system(*command, out: output, err: output)
+    $stderr.print(File.read(output.path)) unless success
+    raise "#{command.inspect} failed with exit code #{$?.exitstatus}." if !success && raise_on_failure
+    success
+  end
+end
+
+def run_command(*command, raise_on_failure: true)
+  if verbose?
+    run(*command, show: true, raise_on_failure: raise_on_failure)
+  else
+    run_quietly(*command, raise_on_failure: raise_on_failure)
+  end
+end
+# end output helpers
 
 def wg_quick_path
   @wg_quick_path ||= FileUtils.which('wg-quick')
@@ -76,7 +105,7 @@ def random_wireguard_config_filepath
 end
 
 def load_wireguard_config(wireguard_config_filepath)
-  run('sudo', wg_quick_path, 'up', wireguard_config_filepath, show: true)
+  run_command('sudo', wg_quick_path, 'up', wireguard_config_filepath)
 end
 
 def current_vpn_info
@@ -131,7 +160,7 @@ end
 
 # begin down helpers
 def unload_wireguard_config(wireguard_config_file_path)
-  run('sudo', wg_quick_path, 'down', wireguard_config_file_path, show: true, raise_on_failure: false)
+  run_command('sudo', wg_quick_path, 'down', wireguard_config_file_path, raise_on_failure: false)
 end
 
 def remove_wireguard_interfaces
@@ -140,13 +169,13 @@ def remove_wireguard_interfaces
 
   if config_names.any?
     config_names.each do |config_name|
-      puts "Removing WireGuard interface: #{config_name}..."
+      puts_if_verbose "Removing WireGuard interface: #{config_name}..."
       system("sudo #{wg_quick_path} down #{config_name} 2>/dev/null")
     end
   end
 
   # Force cleanup of any remaining WireGuard state
-  puts "Cleaning up WireGuard state files..."
+  puts_if_verbose "Cleaning up WireGuard state files..."
   system("sudo rm -f /var/run/wireguard/*.sock 2>/dev/null")
   system("sudo rm -f /var/run/wireguard/*.name 2>/dev/null")
 
@@ -206,8 +235,8 @@ end
 def cleanup_stuck_wg_quick_processes
   # Kill stuck wg-quick processes.
   Sys::ProcTable.ps.select{|p| p.comm =~ /wg-quick/}.each do |proc|
-    puts "Killing wg-quick process: #{proc.pid}..."
-    run("sudo kill -9 #{proc.pid}", show: true, raise_on_failure: false)
+    puts_if_verbose "Killing wg-quick process: #{proc.pid}..."
+    run_command("sudo kill -9 #{proc.pid}", raise_on_failure: false)
   end
   remove_wireguard_interfaces
 end
@@ -217,7 +246,7 @@ def with_lock
   if File.exist?(lockfile)
     lock_age = Time.now - File.mtime(lockfile)
     if lock_age > 300 # If older than 5 minutes, then the lock is stale.
-      puts "Removing stale lock file (#{lock_age.to_i}s old)"
+      puts_if_verbose "Removing stale lock file (#{lock_age.to_i}s old)"
       File.delete(lockfile)
     else
       if pid_exists?(lockfile)
@@ -283,7 +312,7 @@ def down
     wg_interface = current_vpn_info['network_interface']
     still_exists = `ifconfig #{wg_interface} 2>/dev/null`.strip != ""
     if still_exists
-      puts "Interface still exists, forcefully destroying: #{wg_interface}..."
+      puts_if_verbose "Interface still exists, forcefully destroying: #{wg_interface}..."
       MacOS::IfConfig.destroy_interface(wg_interface)
     end
   else
@@ -291,6 +320,13 @@ def down
   end
   Dir.glob('/tmp/mercurial-*.tmp').each{|filename| FileUtils.rm(filename)}
   Dir.glob('/tmp/wireguard/*.conf').each{|filename| FileUtils.rm(filename)}
+end
+
+def take_down
+  if up?
+    down
+    puts 'The VPN is down.'
+  end
 end
 
 def switch(dns_servers = nil, config: nil, retain_endpoint: false)
@@ -355,6 +391,8 @@ def usage
   puts "      Keep current endpoint when switching DNS"
   puts "  -f, --format FORMAT"
   puts "      Give status as JSON rather than as plain text (json)"
+  puts "  -v, --verbose"
+  puts "      Show each command run and its output"
   puts
   puts "Examples:"
   puts "  mercurial switch"
@@ -362,6 +400,7 @@ def usage
   puts "  mercurial switch --config AU"
   puts "  mercurial switch --config AU.vpn.mega.nz.conf"
   puts "  mercurial switch --dns_servers 1.1.1.1,1.0.0.1 --retain_endpoint"
+  puts "  mercurial switch --verbose"
   puts "  mercurial status --format json"
 end
 # end commands
@@ -377,6 +416,7 @@ def switches
       s.set :c, :config
       s.set :r?, :retain?, :retain_endpoint?
       s.set :f, :format
+      s.set :v?, :verbose?
     end
   )
 end
@@ -386,7 +426,7 @@ def main
   case ARGV[0]
   when 'setup'; setup
   when 'up'; switch(dns_servers, config: switches.config, retain_endpoint: switches.retain_endpoint?)
-  when 'down'; down if up?
+  when 'down'; take_down
   when 'switch'; switch(dns_servers, config: switches.config, retain_endpoint: switches.retain_endpoint?)
   when 'status'; status
   else

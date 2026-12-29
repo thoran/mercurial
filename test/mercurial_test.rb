@@ -6,7 +6,7 @@ require 'tmpdir'
 $LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
 load File.expand_path('../bin/mercurial', __dir__)
 
-FakeSwitches = Struct.new(:format)
+FakeSwitches = Struct.new(:format, :verbose?)
 
 describe 'mercurial' do
   before do
@@ -14,6 +14,7 @@ describe 'mercurial' do
     ENV['HOME'] = Dir.mktmpdir
     FileUtils.mkdir_p(wireguard_configs_path)
     @current_vpn_info = {}
+    @switches = FakeSwitches.new
   end
 
   after do
@@ -187,13 +188,73 @@ describe 'mercurial' do
     end
   end
 
+  describe 'run_command' do
+    it 'shows nothing where the command succeeds' do
+      output, error = capture_subprocess_io{_(run_command('echo out; echo err >&2')).must_equal true}
+      _(output).must_equal ''
+      _(error).must_equal ''
+    end
+
+    it 'shows the output where the command fails, and raises' do
+      _, error = capture_subprocess_io{_{run_command('echo out; echo err >&2; exit 3')}.must_raise(RuntimeError)}
+      _(error).must_equal "out\nerr\n"
+    end
+
+    it 'shows the output where the command fails and is not to raise' do
+      _, error = capture_subprocess_io{_(run_command('echo err >&2; exit 3', raise_on_failure: false)).must_equal false}
+      _(error).must_equal "err\n"
+    end
+
+    it 'does not wait upon what the command leaves running' do
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      run_command('sleep 3 &')
+      _(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).must_be :<, 2
+    end
+
+    it 'shows the command and its output where verbose' do
+      @switches = FakeSwitches.new(nil, true)
+      # Minitest's own run() hides Kernel#run here.
+      define_singleton_method(:run){|*command, **options| Kernel.instance_method(:run).bind_call(self, *command, **options)}
+      output, error = capture_subprocess_io{run_command('echo out; echo err >&2')}
+      _(output).must_equal "echo out; echo err >&2\nout\n"
+      _(error).must_equal "err\n"
+    end
+  end
+
+  describe 'puts_if_verbose' do
+    it 'says nothing unless verbose' do
+      _{puts_if_verbose('Cleaning up...')}.must_be_silent
+    end
+
+    it 'says it where verbose' do
+      @switches = FakeSwitches.new(nil, true)
+      _{puts_if_verbose('Cleaning up...')}.must_output "Cleaning up...\n"
+    end
+  end
+
+  describe 'take_down' do
+    before do
+      define_singleton_method(:up?){true}
+      define_singleton_method(:down){}
+    end
+
+    it 'says that the VPN is down' do
+      _{take_down}.must_output "The VPN is down.\n"
+    end
+
+    it 'says nothing where none was up' do
+      define_singleton_method(:up?){false}
+      _{take_down}.must_be_silent
+    end
+  end
+
   describe 'status' do
     before do
       @switches = FakeSwitches.new('json')
     end
 
     it 'gives the endpoint and the DNS servers in plain text' do
-      @switches = FakeSwitches.new(nil)
+      @switches = FakeSwitches.new
       write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
       use_config('vpn-1-abc.conf')
       output, _ = capture_io{status}
