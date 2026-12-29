@@ -60,7 +60,7 @@ With no command, or with one it does not recognise, it prints its usage and exit
 | Option | Takes | What it does |
 | --- | --- | --- |
 | `-d`, `--dns`, `--dns_servers` | comma-separated servers | Brings the VPN up with these DNS servers instead of the configuration's own |
-| `-c`, `--config` | name, partial name, or path | Chooses the endpoint rather than taking one at random |
+| `-c`, `--config` | country code, name, partial name, or path | Chooses the endpoint rather than taking one at random |
 | `-r`, `--retain`, `--retain_endpoint` | — | Keeps the current endpoint, for changing DNS alone |
 | `-f`, `--format` | `json` | Gives `status` as JSON rather than as plain text |
 
@@ -73,15 +73,26 @@ $ mercurial up
 
 Where the VPN is already up, both take it down first and come back on a different endpoint — different because the configuration in use is excluded from the draw. Keep more than one configuration in `~/.config/wireguard`: where the only one there is the one already up, the draw comes back empty and `File.join` raises a `TypeError` rather than saying so.
 
+Once the VPN is up, the last line says which endpoint it is on, giving the country, the endpoint, and the configuration's filename. The country is left out where neither the endpoint nor the filename gives one:
+
+```
+AU: vpnau10001.vpn.example.com (vpn-1.conf)
+```
+
 ### 2. Choose the endpoint yourself
 
 ```shell
-$ mercurial switch --config AU.vpn.example.conf
-$ mercurial switch -c AU.vpn.example.conf
 $ mercurial switch --config AU
+$ mercurial switch -c AU
+$ mercurial switch --config AU.vpn.example.conf
 ```
 
-A full name is looked for in `~/.config/wireguard`. Anything which does not name a file there is matched against the names that are, case insensitively, so `AU` finds the first Australian endpoint.
+A full name is looked for in `~/.config/wireguard`. Anything which does not name a file there is matched against the configurations that are, case insensitively:
+
+1. Two letters are a country code. A configuration's country is read from its endpoint, where the host begins with `vpn`, the country, and then digits, as `vpnau10001.vpn.example.com` does. Where the endpoint has none, it is read from the filename, where that begins with the country, as `AU.conf`, `AU-2.conf`, and `AU.vpn.example.conf` do. So a configuration needs renaming only where its endpoint does not give its country.
+2. Anything longer is matched against any part of the filename.
+
+Where several match, one is picked at random, leaving out the one in use. Where the one in use is the only match, it is brought up again. Where none match, it says so and exits 1, leaving the VPN as it was.
 
 A path is accepted and checked for existence, but only its filename is carried forward, and that name is then looked for in `~/.config/wireguard` — so `--config /elsewhere/AU.conf` brings up `~/.config/wireguard/AU.conf`, or fails, rather than the file you named.
 
@@ -111,7 +122,7 @@ $ mercurial status --format json
 $ mercurial status -f json
 ```
 
-Plain text is the default, and gives the configuration's path and its `DNS` line. JSON gives the configuration name, its path, the network interface and the DNS servers as a list, for something else to read. Where nothing is up, plain text says `Not operating.` and JSON gives `{"config":null}`.
+Plain text is the default, and gives the same line as a switch ends with, and the configuration's `DNS` line. JSON gives the configuration name, its path, its country, its endpoint, the network interface, and the DNS servers as a list, for something else to read. The country is `null` where neither the endpoint nor the filename gives one. Where nothing is up, plain text says `Not operating.` and JSON gives `{"config":null}`.
 
 ### 6. Bring it down
 

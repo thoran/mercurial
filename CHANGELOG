@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 20261229
+
+0.14.0: ~ switch(): --config takes a country code as before, but now is read from the endpoint in the configuration, or from the filename as before if the configuration doesn't conform, and otherwise exits 1.
+
+1. ~ switch(): The configuration is chosen before the cleanup, so as a --config which matches nothing leaves the VPN as it was.
+2. + named_wireguard_config(): Taken out of switch(). Where nothing matches it says so and exits 1, a name having raised a TypeError and a path having exited 0.
+3. + matching_wireguard_config(): One of several matches is picked at random, leaving out the one in use, rather than the first always being taken.
+4. + matching_wireguard_configs(), + country_code?(): Two letters match by country alone, since NZ as part of a filename matches every one ending in .mega.nz.conf.
+5. + endpoint(), + endpoint_country(), + filename_country(), + country()
+6. + endpoint_summary(): The country, the endpoint, and the filename on one line.
+7. ~ up(): + endpoint_summary(), as its last line.
+8. ~ status(): + endpoint_summary() in its plain text, - the path, which repeats the filename; + country, endpoint in its JSON.
+9. ~ usage(): --config takes a country code, + an example of it.
+10. ~ bin/mercurial: main is called only where the file is run, so as the tests can load it.
+11. + test/mercurial_test.rb
+12. ~ README.md: ~ the options table, ~ Usage sections 1, 2, and 5.
+13. ~ bin/mercurial: /0.13.2/0.14.0/, and the date.
+
+
 ## 20260909
 
 0.13.2: ~ usage(): + --format, which has gone unprinted since 0.10.0.

@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 # mercurial
 
-# 20260909
-# 0.13.2
+# 20261229
+# 0.14.0
 
 require 'json'
 
@@ -36,6 +36,29 @@ end
 def wireguard_configs
   wireguard_configs_filepaths.collect{|fp| File.basename(fp)}
 end
+
+# begin endpoint helpers
+def endpoint(wireguard_config_filepath)
+  File.read(wireguard_config_filepath)[/^\s*Endpoint\s*=\s*(\S+):\d+/i, 1]
+end
+
+def endpoint_country(wireguard_config_filepath)
+  endpoint(wireguard_config_filepath).to_s[/\Avpn([a-z]{2})\d+\./i, 1]
+end
+
+def filename_country(wireguard_config_filepath)
+  File.basename(wireguard_config_filepath)[/\A([a-z]{2})(?![a-z])/i, 1]
+end
+
+def country(wireguard_config_filepath)
+  (endpoint_country(wireguard_config_filepath) || filename_country(wireguard_config_filepath))&.upcase
+end
+
+def endpoint_summary(wireguard_config_filepath)
+  endpoint_and_filename = "#{endpoint(wireguard_config_filepath)} (#{File.basename(wireguard_config_filepath)})"
+  [country(wireguard_config_filepath), endpoint_and_filename].compact.join(': ')
+end
+# end endpoint helpers
 
 def random_wireguard_config
   non_current_wireguard_configs = (
@@ -135,6 +158,43 @@ end
 # end down helpers
 
 # begin switch helpers
+def country_code?(config)
+  config.match?(/\A[a-z]{2}\z/i)
+end
+
+def matching_wireguard_configs(config)
+  matching_filepaths = (
+    if country_code?(config)
+      wireguard_configs_filepaths.select{|filepath| country(filepath) == config.upcase}
+    else
+      wireguard_configs_filepaths.select{|filepath| File.basename(filepath) =~ /#{config}/i}
+    end
+  )
+  matching_filepaths.collect{|filepath| File.basename(filepath)}
+end
+
+def matching_wireguard_config(config)
+  matching_configs = matching_wireguard_configs(config)
+  (matching_configs - [current_wireguard_config]).sample || matching_configs.first
+end
+
+def named_wireguard_config(config)
+  wireguard_config = (
+    if config =~ /\//
+      File.basename(config) if File.exist?(config)
+    elsif File.exist?(File.join(wireguard_configs_path, config))
+      config
+    else
+      matching_wireguard_config(config)
+    end
+  )
+  unless wireguard_config
+    puts "#{config} not found."
+    exit 1
+  end
+  wireguard_config
+end
+
 def check_for_wg_quick_program
   unless wireguard_tools_installed?
     puts "wg-quick was not found.  You must install wireguard-tools (installs wg-quick) first."
@@ -212,6 +272,7 @@ def up(dns_servers = nil, wireguard_config = nil)
   after = `wg show interfaces`.strip.split
   network_interface = (after - before).first
   write_vpn_info(wireguard_config_filepath: wireguard_config_filepath, network_interface: network_interface)
+  puts endpoint_summary(wireguard_config_filepath)
 end
 
 def down
@@ -234,32 +295,14 @@ end
 
 def switch(dns_servers = nil, config: nil, retain_endpoint: false)
   check_for_wg_quick_program
+  wireguard_config = named_wireguard_config(config) if config
   cleanup_stuck_wg_quick_processes
   with_lock do
     if up?
-      if retain_endpoint
+      if retain_endpoint && !config
         wireguard_config = current_wireguard_config
       end
       down
-    end
-    if config
-      wireguard_config = (
-        if config =~ /\//
-          if File.exist?(config)
-            File.basename(config)
-          else
-            puts "#{config} not found."
-            exit
-          end
-        else
-          candidate_config = File.join(wireguard_configs_path, config)
-          if File.exist?(candidate_config)
-            config
-          else
-            File.basename(wireguard_configs_filepaths.detect{|filepath| File.basename(filepath) =~ /#{config}/i})
-          end
-        end
-      )
     end
     up(dns_servers, wireguard_config)
   end
@@ -273,12 +316,14 @@ def status
       status_hash = {
         config: File.basename(current_wireguard_config_filepath, '.conf'),
         config_filepath: current_wireguard_config_filepath,
+        country: country(current_wireguard_config_filepath),
+        endpoint: endpoint(current_wireguard_config_filepath),
         network_interface: current_vpn_info['network_interface'],
         dns_servers: dns_servers
       }
       puts JSON.generate(status_hash)
     else
-      puts current_wireguard_config_filepath
+      puts endpoint_summary(current_wireguard_config_filepath)
       puts File.grep(current_wireguard_config_filepath, /DNS/)
     end
   else
@@ -304,7 +349,7 @@ def usage
   puts "  -d, --dns, --dns_servers SERVERS"
   puts "      Comma-separated DNS servers (e.g., 1.1.1.1,1.0.0.1)"
   puts "  -c, --config CONFIG"
-  puts "      Config file (path, name, or partial match)"
+  puts "      Country code, config filename, part of one, or path"
   puts "  -r, --retain, --retain_endpoint"
   puts "      Keep current endpoint when switching DNS"
   puts "  -f, --format FORMAT"
@@ -313,6 +358,7 @@ def usage
   puts "Examples:"
   puts "  mercurial switch"
   puts "  mercurial switch --dns_servers 1.1.1.1,1.0.0.1"
+  puts "  mercurial switch --config AU"
   puts "  mercurial switch --config AU.vpn.mega.nz.conf"
   puts "  mercurial switch --dns_servers 1.1.1.1,1.0.0.1 --retain_endpoint"
   puts "  mercurial status --format json"
@@ -348,4 +394,4 @@ def main
   end
 end
 
-main
+main if $0 == __FILE__

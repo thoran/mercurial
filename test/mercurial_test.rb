@@ -1,0 +1,187 @@
+# test/mercurial_test.rb
+
+require 'minitest/autorun'
+require 'tmpdir'
+
+$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
+load File.expand_path('../bin/mercurial', __dir__)
+
+FakeSwitches = Struct.new(:format)
+
+describe 'mercurial' do
+  before do
+    @original_home = ENV['HOME']
+    ENV['HOME'] = Dir.mktmpdir
+    FileUtils.mkdir_p(wireguard_configs_path)
+    @current_vpn_info = {}
+  end
+
+  after do
+    FileUtils.rm_rf(ENV['HOME'])
+    ENV['HOME'] = @original_home
+  end
+
+  def write_config(filename, endpoint)
+    filepath = File.join(wireguard_configs_path, filename)
+    File.write(filepath, "[Interface]\nPrivateKey = fake\nDNS = 10.0.0.1\n\n[Peer]\nPublicKey = fake\nEndpoint = #{endpoint}\n")
+    filepath
+  end
+
+  def use_config(filename)
+    @current_vpn_info = {'wireguard_config_filepath' => File.join(wireguard_configs_path, filename), 'network_interface' => 'utun9'}
+  end
+
+  describe 'by country' do
+    it 'reads the country from the endpoint, in either case' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('vpn-2-def.conf', 'vpnsg10001.vpn.mega.nz:51820')
+      _(named_wireguard_config('AU')).must_equal 'vpn-1-abc.conf'
+      _(named_wireguard_config('au')).must_equal 'vpn-1-abc.conf'
+    end
+
+    it 'takes no notice of the domain or the extension in finding NZ' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('AU.vpn.mega.nz.conf', 'AU.vpn.mega.nz:51820')
+      write_config('vpn-2-def.conf', 'vpnnz10001.vpn.mega.nz:51820')
+      write_config('NZ.vpn.mega.nz.conf', 'NZ.vpn.mega.nz:51820')
+      _(matching_wireguard_configs('NZ').sort).must_equal ['NZ.vpn.mega.nz.conf', 'vpn-2-def.conf']
+    end
+
+    it 'reads the country from the filename where the endpoint has none' do
+      write_config('AU.conf', '192.0.2.1:51820')
+      write_config('au-2.conf', 'host.example.com:51820')
+      write_config('AU3.conf', '192.0.2.3:51820')
+      write_config('austria.conf', '192.0.2.4:51820')
+      _(matching_wireguard_configs('AU').sort).must_equal ['AU.conf', 'AU3.conf', 'au-2.conf']
+    end
+
+    it 'gathers matches by endpoint and by filename together' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('AU.conf', '192.0.2.1:51820')
+      _(matching_wireguard_configs('AU').sort).must_equal ['AU.conf', 'vpn-1-abc.conf']
+    end
+
+    it 'prefers the endpoint where the filename disagrees' do
+      write_config('AU.conf', 'vpnnz10001.vpn.mega.nz:51820')
+      _(matching_wireguard_configs('AU')).must_equal []
+      _(matching_wireguard_configs('NZ')).must_equal ['AU.conf']
+    end
+  end
+
+  describe 'where several match' do
+    before do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('vpn-2-def.conf', 'vpnau10002.vpn.mega.nz:51820')
+      write_config('vpn-3-ghi.conf', 'vpnau10003.vpn.mega.nz:51820')
+    end
+
+    it 'leaves out the one in use' do
+      use_config('vpn-2-def.conf')
+      chosen = Array.new(200){named_wireguard_config('AU')}.uniq.sort
+      _(chosen).must_equal ['vpn-1-abc.conf', 'vpn-3-ghi.conf']
+    end
+
+    it 'takes the one in use where it is the only match' do
+      write_config('vpn-4-jkl.conf', 'vpnnz10001.vpn.mega.nz:51820')
+      use_config('vpn-4-jkl.conf')
+      _(named_wireguard_config('NZ')).must_equal 'vpn-4-jkl.conf'
+    end
+  end
+
+  describe 'by filename' do
+    it 'takes an exact filename, even the one in use' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('vpn-1-abc.conf.conf', 'vpnau10002.vpn.mega.nz:51820')
+      use_config('vpn-1-abc.conf')
+      _(named_wireguard_config('vpn-1-abc.conf')).must_equal 'vpn-1-abc.conf'
+    end
+
+    it 'takes part of a filename, in either case' do
+      write_config('Mullvad-1.conf', '192.0.2.1:51820')
+      write_config('AU.conf', '192.0.2.2:51820')
+      _(named_wireguard_config('mullvad')).must_equal 'Mullvad-1.conf'
+    end
+
+    it 'takes the filename from a path' do
+      filepath = write_config('AU.conf', '192.0.2.1:51820')
+      _(named_wireguard_config(filepath)).must_equal 'AU.conf'
+    end
+  end
+
+  describe 'where nothing matches' do
+    ['NZ', 'mullvad', '/nowhere/AU.conf'].each do |config|
+      it "says so and exits 1 for #{config}" do
+        write_config('AU.vpn.mega.nz.conf', 'vpnau10001.vpn.mega.nz:51820')
+        error = nil
+        output, _ = capture_io{error = _{named_wireguard_config(config)}.must_raise(SystemExit)}
+        _(output).must_equal "#{config} not found.\n"
+        _(error.status).must_equal 1
+      end
+    end
+
+    it 'stops before the tunnel is taken down' do
+      cleaned_up = false
+      define_singleton_method(:check_for_wg_quick_program){}
+      define_singleton_method(:cleanup_stuck_wg_quick_processes){cleaned_up = true}
+      capture_io{_{switch(nil, config: 'NZ')}.must_raise(SystemExit)}
+      _(cleaned_up).must_equal false
+    end
+  end
+
+  describe 'endpoint_summary' do
+    it 'gives the country, the endpoint, and the filename' do
+      filepath = write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      _(endpoint_summary(filepath)).must_equal 'AU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)'
+    end
+
+    it 'takes the country from the filename where the endpoint has none' do
+      filepath = write_config('AU.conf', '192.0.2.1:51820')
+      _(endpoint_summary(filepath)).must_equal 'AU: 192.0.2.1 (AU.conf)'
+    end
+
+    it 'leaves the country out where neither has one' do
+      filepath = write_config('mullvad.conf', '[2001:db8::1]:51820')
+      _(endpoint_summary(filepath)).must_equal '[2001:db8::1] (mullvad.conf)'
+    end
+  end
+
+  describe 'up' do
+    it 'says which endpoint it brought up, once it is up' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      define_singleton_method(:`){|_command| ''}
+      define_singleton_method(:load_wireguard_config){|_filepath| puts 'loaded'}
+      define_singleton_method(:write_vpn_info){|**_vpn_info|}
+      output, _ = capture_io{up(nil, 'vpn-1-abc.conf')}
+      _(output).must_equal "loaded\nAU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)\n"
+    end
+  end
+
+  describe 'status' do
+    before do
+      @switches = FakeSwitches.new('json')
+    end
+
+    it 'gives the endpoint and the DNS servers in plain text' do
+      @switches = FakeSwitches.new(nil)
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      use_config('vpn-1-abc.conf')
+      output, _ = capture_io{status}
+      _(output).must_equal "AU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)\nDNS = 10.0.0.1\n"
+    end
+
+    it 'gives the country and the endpoint as JSON' do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      use_config('vpn-1-abc.conf')
+      output, _ = capture_io{status}
+      _(JSON.parse(output)['country']).must_equal 'AU'
+      _(JSON.parse(output)['endpoint']).must_equal 'vpnau10001.vpn.mega.nz'
+    end
+
+    it 'gives null where neither the endpoint nor the filename has one' do
+      write_config('mullvad.conf', '192.0.2.1:51820')
+      use_config('mullvad.conf')
+      output, _ = capture_io{status}
+      _(JSON.parse(output).fetch('country')).must_be_nil
+    end
+  end
+end
