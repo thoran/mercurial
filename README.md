@@ -12,6 +12,7 @@ Given a directory of WireGuard configurations, `mercurial` brings one up at rand
 2. Picks one at random, never the one already in use.
 3. Brings the tunnel up with `wg-quick`, optionally rewriting the `DNS` line first.
 4. Remembers which configuration and interface are current, so the next switch knows what to avoid and what to take down.
+5. Optionally holds a kill switch, so that while the VPN is meant to be up nothing leaves the machine except through the tunnel, including during a switch.
 
 ## Installation
 
@@ -129,7 +130,7 @@ $ mercurial status --format json
 $ mercurial status -f json
 ```
 
-Plain text is the default, and gives the same line as a switch ends with, and the configuration's `DNS` line. JSON gives the configuration name, its path, its country, its endpoint, the network interface, and the DNS servers as a list, for something else to read. The country is `null` where neither the endpoint nor the filename gives one. Where nothing is up, plain text says `Not operating.` and JSON gives `{"config":null}`.
+Plain text is the default, and gives the same line as a switch ends with, and the configuration's `DNS` line. JSON gives the configuration name, its path, its country, its endpoint, the network interface, and the DNS servers as a list, for something else to read. The country is `null` where neither the endpoint nor the filename gives one. Where nothing is up, plain text says `Not operating.` and JSON gives `{"config":null,"kill_switch":false}`.
 
 ### 6. Bring it down
 
@@ -137,7 +138,30 @@ Plain text is the default, and gives the same line as a switch ends with, and th
 $ mercurial down
 ```
 
-It says `The VPN is down.` once it is. Where nothing is up, this does nothing at all.
+It says `The VPN is down.` once it is. Where nothing is up, this does nothing at all, other than releasing the kill switch where it is engaged, when it says `The kill switch is released.`
+
+### 7. Hold traffic to the tunnel with a kill switch
+
+Put this in `~/.config/mercurial/config.yaml`:
+
+```yaml
+kill_switch: true
+```
+
+With it, `switch` and `up` engage a pf kill switch before taking the old tunnel down, and keep it engaged through the gap until the new one is up, so nothing goes out of the physical interfaces in the meantime. `down` releases it, since bringing the VPN down on purpose is asking for traffic to go out directly. A tunnel which fails, or a switch which stops partway, leaves it engaged: `mercurial down` releases it.
+
+While engaged, outgoing traffic is passed only:
+
+1. on the loopback interface;
+2. on the WireGuard interface;
+3. as WireGuard's UDP to the endpoint's address and port;
+4. to the networks the machine is attached to, link-local addresses, multicast, and broadcast, so the local network, DHCP, and Bonjour keep working, but not DNS on ports 53 or 853, which would otherwise go out through the router.
+
+Everything else going out is dropped. Incoming traffic is left alone.
+
+Every endpoint is resolved, to IPv4, and its address saved, before the kill switch is engaged and again once the new tunnel is up. DNS is blocked while there is no tunnel, so where one has died, `switch` takes the saved address. Where a server has since moved, that tunnel does not work, and everything stays blocked until another `switch`, or `down`. The configuration is brought up with the address in place of the hostname. An endpoint which resolves only to IPv6 cannot be used with the kill switch.
+
+`status` says when the kill switch is engaged, and gives `kill_switch` in its JSON.
 
 ## Notes
 
@@ -152,12 +176,23 @@ thoran    ALL = NOPASSWD: /usr/bin/pkill
 thoran    ALL = NOPASSWD: /sbin/ifconfig
 ```
 
-3. All five are wanted, because a run reaches `sudo` six ways: `wg-quick up` and `wg-quick down` for the tunnel, `rm -f` over `/var/run/wireguard` and `pkill` for `wireguard-go` in the cleanup, `kill -9` for a `wg-quick` left stuck, and `ifconfig <interface> destroy` where an interface survives `wg-quick down`. The cleanup runs ahead of every switch, so entries for `wg-quick` alone leave it stopping for a password partway through.
+With the kill switch, three more, for `pfctl`:
+
+```
+thoran    ALL = NOPASSWD: /sbin/pfctl -a com.apple/mercurial *
+thoran    ALL = NOPASSWD: /sbin/pfctl -E
+thoran    ALL = NOPASSWD: /sbin/pfctl -X *
+```
+
+These let the account change pf's rules without a password, which is as much as saying it can switch the firewall off.
+
+3. The first five are all wanted, because a run reaches `sudo` six ways: `wg-quick up` and `wg-quick down` for the tunnel, `rm -f` over `/var/run/wireguard` and `pkill` for `wireguard-go` in the cleanup, `kill -9` for a `wg-quick` left stuck, and `ifconfig <interface> destroy` where an interface survives `wg-quick down`. The cleanup runs ahead of every switch, so entries for `wg-quick` alone leave it stopping for a password partway through.
 4. The `wg-quick` path above is Homebrew's on Apple silicon. On Intel it is `/usr/local/bin/wg-quick`, and the script takes whatever `FileUtils.which` finds, so make the entry match `command -v wg-quick`.
 5. Check the result with `sudo -l` rather than assuming: the `rm` glob is expanded by the shell before `sudo` sees it, so what that entry matches depends on what is in `/var/run/wireguard` at the time.
 6. Which configuration is current is kept in `/tmp/mercurial-*.tmp`, and a lock at `/tmp/mercurial.lock` stops two switches running at once. A lock older than five minutes whose process is gone is treated as stale and removed.
 7. A switch first clears away any `wg-quick` process left stuck, any interface left in `/var/run/wireguard`, and any lingering `wireguard-go`. This is deliberate: a half-torn-down tunnel otherwise stops the next one coming up.
 8. `mercurial` with no command prints the usage and stops, rather than switching.
+9. The kill switch's rules are loaded into the `com.apple/mercurial` anchor, which the `com.apple/*` anchor in macOS's own `/etc/pf.conf` evaluates, so `/etc/pf.conf` is left alone. pf is enabled with a reference token, kept in `/tmp/mercurial-pf.token`, and released on `down`, so anything else which has pf enabled keeps it so. The endpoints' addresses are kept in `/tmp/mercurial-endpoint-addresses.json`, and removed on `down` too.
 
 ## Contributing
 

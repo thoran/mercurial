@@ -1,6 +1,27 @@
-# CHANGELOG
+# mercurial/CHANGELOG
 
 ## 20261231
+
+0.16.0: + A kill switch, which holds traffic to the tunnel through a switch.
+
+1. ~ bin/mercurial: + require 'open3', + require 'socket', + require 'timeout', + require 'yaml'
+2. ~ main(): down also releases the kill switch.
+3. ~ switch(): The kill switch is engaged before the cleanup takes the tunnel down, and again with the new interface once that is up, after which the endpoints' addresses are saved afresh.
+4. + target_wireguard_config_filepath(): Taken out of switch(), and picks at random where up() did.
+5. - random_wireguard_config_filepath()
+6. + prepare_kill_switch(), + engage_kill_switch(), + disengage_kill_switch(), + kill_switch_engaged?(), + load_kill_switch_rules(), + kill_switch_rules(), + enable_pf(), + pfctl_path(), + pf_anchor(), + pf_token_filepath(): The rules go into the com.apple/mercurial anchor, and pf is enabled with a reference token.
+7. + kill_switch_configured?(), + mercurial_config(), + mercurial_config_filepath(): The kill switch is turned on by `kill_switch: true` in ~/.config/mercurial/config.yaml.
+8. + resolved_endpoint(), + save_endpoint_addresses(), + look_up_endpoint_addresses(), + look_up_address(), + endpoint_addresses(), + endpoint_addresses_filepath(): Every endpoint is resolved to IPv4 and saved before the kill switch is engaged, since DNS is blocked where the tunnel has died.
+9. ~ up(): It takes the configuration's path, with dns_servers: and endpoint:, and returns the interface.
+10. /dns_altered_wireguard_config/altered_wireguard_config/: + endpoint:, which replaces the Endpoint line.
+11. /write_dns_altered_wireguard_config/write_altered_wireguard_config/
+12. + original_wireguard_config_filepath(): The country and the endpoint are read from the configuration itself, the copy brought up having an address in place of the hostname.
+13. ~ status(): It says when the kill switch is engaged, and gives kill_switch in its JSON.
+14. ~ test/mercurial_test.rb: + tests for the kill switch in switch(), kill_switch_rules(), disengage_kill_switch(), altered_wireguard_config(), up(), and status(); ~ the tests for switch() and up()
+15. ~ README.md: + Usage section 7, for the kill switch, + its sudoers entries, + Note 9; ~ the Description, ~ Usage sections 5 and 6, ~ Note 3.
+16. ~ CHANGELOG: The heading is mercurial/CHANGELOG.
+17. ~ bin/mercurial: /0.15.0/0.16.0/
+
 
 0.15.0: ~ switch(), ~ down(): The commands run and their output are shown only with --verbose, or where a command fails.
 

@@ -2,10 +2,14 @@
 # mercurial
 
 # 20261231
-# 0.15.0
+# 0.16.0
 
 require 'json'
+require 'open3'
+require 'socket'
 require 'tempfile'
+require 'timeout'
+require 'yaml'
 
 require 'Kernel/require_gem'
 require_gem 'fileutils'
@@ -89,6 +93,12 @@ def endpoint_summary(wireguard_config_filepath)
 end
 # end endpoint helpers
 
+# The copy brought up may have an address in place of the endpoint's hostname, which gives the country.
+def original_wireguard_config_filepath(wireguard_config_filepath)
+  original_filepath = File.join(wireguard_configs_path, File.basename(wireguard_config_filepath))
+  File.exist?(original_filepath) ? original_filepath : wireguard_config_filepath
+end
+
 def random_wireguard_config
   non_current_wireguard_configs = (
     if current_wireguard_config
@@ -100,9 +110,25 @@ def random_wireguard_config
   non_current_wireguard_configs.sample
 end
 
-def random_wireguard_config_filepath
-  File.join(wireguard_configs_path, random_wireguard_config)
+# begin config helpers
+def mercurial_config_filepath
+  File.expand_path(File.join(%w{~ .config mercurial config.yaml}))
 end
+
+def mercurial_config
+  @mercurial_config ||= (
+    if File.exist?(mercurial_config_filepath)
+      YAML.load_file(mercurial_config_filepath) || {}
+    else
+      {}
+    end
+  )
+end
+
+def kill_switch_configured?
+  mercurial_config['kill_switch'] == true
+end
+# end config helpers
 
 def load_wireguard_config(wireguard_config_filepath)
   run_command('sudo', wg_quick_path, 'up', wireguard_config_filepath)
@@ -142,19 +168,21 @@ end
 # end setup helpers
 
 # begin up helpers
-def dns_altered_wireguard_config(wireguard_config_filepath, dns_servers)
+def altered_wireguard_config(wireguard_config_filepath, dns_servers:, endpoint:)
   config = File.read(wireguard_config_filepath)
-  config.gsub(/^DNS = .+$/, "DNS = #{dns_servers.join(', ')}")
+  config = config.gsub(/^DNS = .+$/, "DNS = #{dns_servers.join(', ')}") if dns_servers
+  config = config.gsub(/^Endpoint\s*=.+$/, "Endpoint = #{endpoint}") if endpoint
+  config
 end
 
-def write_dns_altered_wireguard_config(wireguard_config_filepath, dns_altered_wireguard_config)
+def write_altered_wireguard_config(wireguard_config_filepath, altered_wireguard_config)
   wireguard_config_filename = File.basename(wireguard_config_filepath)
   FileUtils.mkdir_p('/tmp/wireguard')
-  dns_altered_wireguard_config_filepath = "/tmp/wireguard/#{wireguard_config_filename}"
-  wireguard_config = File.open(dns_altered_wireguard_config_filepath, 'w', 0o600)
-  wireguard_config.puts(dns_altered_wireguard_config)
+  altered_wireguard_config_filepath = "/tmp/wireguard/#{wireguard_config_filename}"
+  wireguard_config = File.open(altered_wireguard_config_filepath, 'w', 0o600)
+  wireguard_config.puts(altered_wireguard_config)
   wireguard_config.close
-  dns_altered_wireguard_config_filepath
+  altered_wireguard_config_filepath
 end
 # end up helpers
 
@@ -185,6 +213,101 @@ def remove_wireguard_interfaces
   sleep 2
 end
 # end down helpers
+
+# begin endpoint helpers
+def endpoint_addresses_filepath
+  '/tmp/mercurial-endpoint-addresses.json'
+end
+
+def endpoint_addresses
+  File.exist?(endpoint_addresses_filepath) ? JSON.parse(File.read(endpoint_addresses_filepath)) : {}
+end
+
+def look_up_address(host)
+  Timeout.timeout(5){Addrinfo.getaddrinfo(host, nil, :INET, :DGRAM).first.ip_address}
+rescue SocketError, Timeout::Error
+  nil
+end
+
+def look_up_endpoint_addresses
+  hosts = wireguard_configs_filepaths.collect{|filepath| endpoint(filepath)}.compact.uniq
+  hosts.to_h{|host| [host, Thread.new{look_up_address(host)}]}.transform_values(&:value).compact
+end
+
+def save_endpoint_addresses
+  File.write(endpoint_addresses_filepath, JSON.generate(endpoint_addresses.merge(look_up_endpoint_addresses)))
+end
+
+def resolved_endpoint(wireguard_config_filepath)
+  host, _, port = File.read(wireguard_config_filepath)[/^Endpoint\s*=\s*(\S+)/, 1].rpartition(':')
+  address = endpoint_addresses[host] || look_up_address(host)
+  raise "Could not resolve the endpoint #{host}." unless address
+  "#{address}:#{port}"
+end
+# end endpoint helpers
+
+# begin kill switch helpers
+def pfctl_path
+  '/sbin/pfctl'
+end
+
+def pf_anchor
+  'com.apple/mercurial'
+end
+
+def pf_token_filepath
+  '/tmp/mercurial-pf.token'
+end
+
+def kill_switch_rules(endpoint, network_interface)
+  address, port = endpoint.split(':')
+  <<~RULES
+    pass quick on lo0 all
+    #{"pass out quick on #{network_interface} all" if network_interface}
+    pass out quick proto udp from any to #{address} port #{port}
+    block drop out quick proto {tcp, udp} from any to any port {53, 853}
+    pass out quick from any to {(self:network), fe80::/10, 224.0.0.0/4, 255.255.255.255, ff00::/8}
+    block drop out quick all
+  RULES
+end
+
+def load_kill_switch_rules(endpoint, network_interface)
+  output, process_status = Open3.capture2e('sudo', pfctl_path, '-a', pf_anchor, '-f', '-', stdin_data: kill_switch_rules(endpoint, network_interface))
+  puts_if_verbose(output)
+  raise "pfctl failed to load the kill switch rules: #{output}" unless process_status.success?
+end
+
+def enable_pf
+  output = run("sudo #{pfctl_path} -E 2>&1", capture: true)
+  File.write(pf_token_filepath, output[/Token : (\d+)/, 1])
+end
+
+def engage_kill_switch(endpoint, network_interface = nil)
+  load_kill_switch_rules(endpoint, network_interface)
+  enable_pf unless kill_switch_engaged?
+end
+
+def disengage_kill_switch
+  run_command('sudo', pfctl_path, '-a', pf_anchor, '-F', 'all')
+  run_command('sudo', pfctl_path, '-X', File.read(pf_token_filepath), raise_on_failure: false)
+  FileUtils.rm_f([pf_token_filepath, endpoint_addresses_filepath])
+  puts 'The kill switch is released.'
+end
+
+def kill_switch_engaged?
+  File.exist?(pf_token_filepath)
+end
+
+def prepare_kill_switch(wireguard_config_filepath)
+  if kill_switch_configured?
+    save_endpoint_addresses unless kill_switch_engaged?
+    resolved_endpoint(wireguard_config_filepath).tap{|endpoint| engage_kill_switch(endpoint)}
+  elsif kill_switch_engaged?
+    disengage_kill_switch
+    nil
+  end
+end
+# end kill switch helpers
 
 # begin switch helpers
 def country_code?(config)
@@ -222,6 +345,19 @@ def named_wireguard_config(config)
     exit 1
   end
   wireguard_config
+end
+
+def target_wireguard_config_filepath(config:, retain_endpoint:)
+  wireguard_config = (
+    if config
+      named_wireguard_config(config)
+    elsif retain_endpoint && current_wireguard_config
+      current_wireguard_config
+    else
+      random_wireguard_config
+    end
+  )
+  File.join(wireguard_configs_path, wireguard_config)
 end
 
 def check_for_wg_quick_program
@@ -284,24 +420,18 @@ def setup
   end
 end
 
-def up(dns_servers = nil, wireguard_config = nil)
-  wireguard_config_filepath = (
-    if wireguard_config
-      File.join(wireguard_configs_path, wireguard_config)
-    else
-      random_wireguard_config_filepath
-    end
-  )
-  if dns_servers
-    dns_altered_wireguard_config = dns_altered_wireguard_config(wireguard_config_filepath, dns_servers)
-    wireguard_config_filepath = write_dns_altered_wireguard_config(wireguard_config_filepath, dns_altered_wireguard_config)
+def up(wireguard_config_filepath, dns_servers: nil, endpoint: nil)
+  if dns_servers || endpoint
+    altered_wireguard_config = altered_wireguard_config(wireguard_config_filepath, dns_servers: dns_servers, endpoint: endpoint)
+    wireguard_config_filepath = write_altered_wireguard_config(wireguard_config_filepath, altered_wireguard_config)
   end
   before = `wg show interfaces`.strip.split
   load_wireguard_config(wireguard_config_filepath)
   after = `wg show interfaces`.strip.split
   network_interface = (after - before).first
   write_vpn_info(wireguard_config_filepath: wireguard_config_filepath, network_interface: network_interface)
-  puts endpoint_summary(wireguard_config_filepath)
+  puts endpoint_summary(original_wireguard_config_filepath(wireguard_config_filepath))
+  network_interface
 end
 
 def down
@@ -331,17 +461,16 @@ end
 
 def switch(dns_servers = nil, config: nil, retain_endpoint: false)
   check_for_wg_quick_program
-  wireguard_config = (
-    if config
-      named_wireguard_config(config)
-    elsif retain_endpoint
-      current_wireguard_config
-    end
-  )
+  wireguard_config_filepath = target_wireguard_config_filepath(config: config, retain_endpoint: retain_endpoint)
+  endpoint = prepare_kill_switch(wireguard_config_filepath)
   cleanup_stuck_wg_quick_processes
   with_lock do
     down if up?
-    up(dns_servers, wireguard_config)
+    network_interface = up(wireguard_config_filepath, dns_servers: dns_servers, endpoint: endpoint)
+    if endpoint
+      engage_kill_switch(endpoint, network_interface)
+      save_endpoint_addresses
+    end
   end
 end
 
@@ -353,21 +482,24 @@ def status
       status_hash = {
         config: File.basename(current_wireguard_config_filepath, '.conf'),
         config_filepath: current_wireguard_config_filepath,
-        country: country(current_wireguard_config_filepath),
-        endpoint: endpoint(current_wireguard_config_filepath),
+        country: country(original_wireguard_config_filepath(current_wireguard_config_filepath)),
+        endpoint: endpoint(original_wireguard_config_filepath(current_wireguard_config_filepath)),
         network_interface: current_vpn_info['network_interface'],
-        dns_servers: dns_servers
+        dns_servers: dns_servers,
+        kill_switch: kill_switch_engaged?
       }
       puts JSON.generate(status_hash)
     else
-      puts endpoint_summary(current_wireguard_config_filepath)
+      puts endpoint_summary(original_wireguard_config_filepath(current_wireguard_config_filepath))
       puts File.grep(current_wireguard_config_filepath, /DNS/)
+      puts "Kill switch engaged." if kill_switch_engaged?
     end
   else
     if switches.format == 'json'
-      puts JSON.generate({config: nil})
+      puts JSON.generate({config: nil, kill_switch: kill_switch_engaged?})
     else
       puts "Not operating."
+      puts "Kill switch engaged." if kill_switch_engaged?
     end
   end
 end
@@ -426,7 +558,9 @@ def main
   case ARGV[0]
   when 'setup'; setup
   when 'up'; switch(dns_servers, config: switches.config, retain_endpoint: switches.retain_endpoint?)
-  when 'down'; take_down
+  when 'down'
+    take_down
+    disengage_kill_switch if kill_switch_engaged?
   when 'switch'; switch(dns_servers, config: switches.config, retain_endpoint: switches.retain_endpoint?)
   when 'status'; status
   else

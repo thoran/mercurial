@@ -15,6 +15,8 @@ describe 'mercurial' do
     FileUtils.mkdir_p(wireguard_configs_path)
     @current_vpn_info = {}
     @switches = FakeSwitches.new
+    define_singleton_method(:pf_token_filepath){File.join(ENV['HOME'], 'pf.token')}
+    define_singleton_method(:endpoint_addresses_filepath){File.join(ENV['HOME'], 'endpoint-addresses.json')}
   end
 
   after do
@@ -152,7 +154,7 @@ describe 'mercurial' do
       define_singleton_method(:`){|_command| ''}
       define_singleton_method(:load_wireguard_config){|_filepath| puts 'loaded'}
       define_singleton_method(:write_vpn_info){|**_vpn_info|}
-      output, _ = capture_io{up(nil, 'vpn-1-abc.conf')}
+      output, _ = capture_io{up(File.join(wireguard_configs_path, 'vpn-1-abc.conf'))}
       _(output).must_equal "loaded\nAU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)\n"
     end
   end
@@ -168,7 +170,7 @@ describe 'mercurial' do
       define_singleton_method(:cleanup_stuck_wg_quick_processes){@tunnel_up = false}
       define_singleton_method(:with_lock){|&block| block.call}
       define_singleton_method(:up?){@tunnel_up}
-      define_singleton_method(:up){|_dns_servers, wireguard_config| @brought_up = wireguard_config}
+      define_singleton_method(:up){|wireguard_config_filepath, **| @brought_up = File.basename(wireguard_config_filepath)}
     end
 
     it 'keeps the endpoint, the cleanup having taken the tunnel down' do
@@ -181,10 +183,145 @@ describe 'mercurial' do
       _(@brought_up).must_equal 'vpn-2-def.conf'
     end
 
-    it 'leaves the choice to up() where there is no endpoint to keep' do
+    it 'picks one at random where there is no endpoint to keep' do
       @current_vpn_info = {}
       switch(nil, retain_endpoint: true)
-      _(@brought_up).must_be_nil
+      _(wireguard_configs).must_include @brought_up
+    end
+  end
+
+  describe 'the kill switch' do
+    before do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      @steps = []
+      define_singleton_method(:check_for_wg_quick_program){}
+      define_singleton_method(:look_up_address){|_| '192.0.2.1'}
+      define_singleton_method(:engage_kill_switch){|endpoint, network_interface = nil| @steps << [:engage, endpoint, network_interface]}
+      define_singleton_method(:disengage_kill_switch){@steps << [:disengage]}
+      define_singleton_method(:cleanup_stuck_wg_quick_processes){@steps << [:cleanup]}
+      define_singleton_method(:with_lock){|&block| block.call}
+      define_singleton_method(:up?){false}
+      define_singleton_method(:up){|_, dns_servers:, endpoint:| @steps << [:up, endpoint]; 'utun9'}
+    end
+
+    def configure_kill_switch
+      FileUtils.mkdir_p(File.dirname(mercurial_config_filepath))
+      File.write(mercurial_config_filepath, "kill_switch: true\n")
+    end
+
+    it 'is engaged before the cleanup, and again with the interface' do
+      configure_kill_switch
+      switch
+      _(@steps).must_equal [[:engage, '192.0.2.1:51820', nil], [:cleanup], [:up, '192.0.2.1:51820'], [:engage, '192.0.2.1:51820', 'utun9']]
+    end
+
+    it 'is left alone where it is not configured' do
+      switch
+      _(@steps).must_equal [[:cleanup], [:up, nil]]
+    end
+
+    it 'is released where it is engaged and no longer configured' do
+      define_singleton_method(:kill_switch_engaged?){true}
+      switch
+      _(@steps).must_equal [[:disengage], [:cleanup], [:up, nil]]
+    end
+
+    it 'saves every address before it is engaged, and again once the tunnel is up' do
+      configure_kill_switch
+      define_singleton_method(:save_endpoint_addresses){@steps << [:save]}
+      switch
+      _(@steps.collect(&:first)).must_equal [:save, :engage, :cleanup, :up, :engage, :save]
+    end
+
+    it 'takes a saved address, so as a switch wants no DNS where the tunnel has died' do
+      configure_kill_switch
+      save_endpoint_addresses
+      define_singleton_method(:kill_switch_engaged?){true}
+      define_singleton_method(:look_up_address){|_|}
+      switch
+      _(@steps[0]).must_equal [:engage, '192.0.2.1:51820', nil]
+      _(@steps[2]).must_equal [:up, '192.0.2.1:51820']
+      _(endpoint_addresses).must_equal({'vpnau10001.vpn.mega.nz' => '192.0.2.1'})
+    end
+
+    it 'stops before the cleanup where there is no address' do
+      configure_kill_switch
+      define_singleton_method(:look_up_address){|_|}
+      error = _{switch}.must_raise(RuntimeError)
+      _(error.message).must_equal 'Could not resolve the endpoint vpnau10001.vpn.mega.nz.'
+      _(@steps).must_equal []
+    end
+
+    it 'passes the endpoint, and the interface once there is one, and blocks the rest last' do
+      _(kill_switch_rules('192.0.2.1:51820', nil)).must_include "pass out quick proto udp from any to 192.0.2.1 port 51820\n"
+      _(kill_switch_rules('192.0.2.1:51820', nil)).wont_include 'utun'
+      _(kill_switch_rules('192.0.2.1:51820', 'utun9')).must_include "pass out quick on utun9 all\n"
+      _(kill_switch_rules('192.0.2.1:51820', 'utun9').lines.last).must_equal "block drop out quick all\n"
+    end
+  end
+
+  describe 'disengage_kill_switch' do
+    before do
+      File.write(pf_token_filepath, '123')
+      File.write(endpoint_addresses_filepath, '{}')
+    end
+
+    it 'says that the kill switch is released' do
+      define_singleton_method(:run_command){|*, **| true}
+      _{disengage_kill_switch}.must_output "The kill switch is released.\n"
+      _(kill_switch_engaged?).must_equal false
+      _(File.exist?(endpoint_addresses_filepath)).must_equal false
+    end
+
+    it 'is still engaged where the rules could not be removed' do
+      define_singleton_method(:run_command){|*, raise_on_failure: true| raise 'failed' if raise_on_failure}
+      _{_{disengage_kill_switch}.must_raise(RuntimeError)}.must_be_silent
+      _(kill_switch_engaged?).must_equal true
+    end
+  end
+
+  describe 'altered_wireguard_config' do
+    it 'replaces only what is given' do
+      filepath = write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      _(altered_wireguard_config(filepath, dns_servers: nil, endpoint: '192.0.2.1:51820')).must_equal File.read(filepath).sub('vpnau10001.vpn.mega.nz', '192.0.2.1')
+      _(altered_wireguard_config(filepath, dns_servers: ['1.1.1.1', '1.0.0.1'], endpoint: nil)).must_equal File.read(filepath).sub('10.0.0.1', '1.1.1.1, 1.0.0.1')
+    end
+  end
+
+  describe 'with an address in place of the hostname' do
+    before do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      @altered_filepath = File.join(ENV['HOME'], 'vpn-1-abc.conf')
+      File.write(@altered_filepath, "DNS = 1.1.1.1\nEndpoint = 192.0.2.1:51820\n")
+    end
+
+    it 'up() names the original endpoint' do
+      altered_filepath = @altered_filepath
+      define_singleton_method(:write_altered_wireguard_config){|*| altered_filepath}
+      define_singleton_method(:load_wireguard_config){|filepath| @loaded = filepath}
+      define_singleton_method(:write_vpn_info){|**|}
+      define_singleton_method(:`){|_| ''}
+      output, _ = capture_io{up(File.join(wireguard_configs_path, 'vpn-1-abc.conf'), endpoint: '192.0.2.1:51820')}
+      _(output).must_equal "AU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)\n"
+      _(@loaded).must_equal altered_filepath
+    end
+
+    it 'status names the original endpoint, with the DNS servers in use' do
+      @current_vpn_info = {'wireguard_config_filepath' => @altered_filepath, 'network_interface' => 'utun9'}
+      _{status}.must_output "AU: vpnau10001.vpn.mega.nz (vpn-1-abc.conf)\nDNS = 1.1.1.1\n"
+    end
+
+    it 'status reads the copy where the original has gone' do
+      FileUtils.rm(File.join(wireguard_configs_path, 'vpn-1-abc.conf'))
+      @current_vpn_info = {'wireguard_config_filepath' => @altered_filepath, 'network_interface' => 'utun9'}
+      _{status}.must_output "192.0.2.1 (vpn-1-abc.conf)\nDNS = 1.1.1.1\n"
+    end
+
+    it 'status says when the kill switch is engaged' do
+      define_singleton_method(:kill_switch_engaged?){true}
+      _{status}.must_output "Not operating.\nKill switch engaged.\n"
+      @switches = FakeSwitches.new('json')
+      _{status}.must_output "{\"config\":null,\"kill_switch\":true}\n"
     end
   end
 
