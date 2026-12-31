@@ -156,6 +156,37 @@ describe 'mercurial' do
     end
   end
 
+  describe 'switch' do
+    before do
+      write_config('vpn-1-abc.conf', 'vpnau10001.vpn.mega.nz:51820')
+      write_config('vpn-2-def.conf', 'vpnnz10001.vpn.mega.nz:51820')
+      write_config('vpn-3-ghi.conf', 'vpnsg10001.vpn.mega.nz:51820')
+      use_config('vpn-1-abc.conf')
+      @tunnel_up = true
+      define_singleton_method(:check_for_wg_quick_program){}
+      define_singleton_method(:cleanup_stuck_wg_quick_processes){@tunnel_up = false}
+      define_singleton_method(:with_lock){|&block| block.call}
+      define_singleton_method(:up?){@tunnel_up}
+      define_singleton_method(:up){|_dns_servers, wireguard_config| @brought_up = wireguard_config}
+    end
+
+    it 'keeps the endpoint, the cleanup having taken the tunnel down' do
+      switch(['1.1.1.1'], retain_endpoint: true)
+      _(@brought_up).must_equal 'vpn-1-abc.conf'
+    end
+
+    it 'takes --config over --retain_endpoint' do
+      switch(nil, config: 'NZ', retain_endpoint: true)
+      _(@brought_up).must_equal 'vpn-2-def.conf'
+    end
+
+    it 'leaves the choice to up() where there is no endpoint to keep' do
+      @current_vpn_info = {}
+      switch(nil, retain_endpoint: true)
+      _(@brought_up).must_be_nil
+    end
+  end
+
   describe 'status' do
     before do
       @switches = FakeSwitches.new('json')

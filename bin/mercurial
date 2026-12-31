@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 # mercurial
 
-# 20261229
-# 0.14.0
+# 20261231
+# 0.14.1
 
 require 'json'
 
@@ -295,15 +295,16 @@ end
 
 def switch(dns_servers = nil, config: nil, retain_endpoint: false)
   check_for_wg_quick_program
-  wireguard_config = named_wireguard_config(config) if config
+  wireguard_config = (
+    if config
+      named_wireguard_config(config)
+    elsif retain_endpoint
+      current_wireguard_config
+    end
+  )
   cleanup_stuck_wg_quick_processes
   with_lock do
-    if up?
-      if retain_endpoint && !config
-        wireguard_config = current_wireguard_config
-      end
-      down
-    end
+    down if up?
     up(dns_servers, wireguard_config)
   end
 end

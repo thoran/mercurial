@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 20261231
+
+0.14.1: ~ switch(): --retain_endpoint keeps the endpoint, rather than one being picked at random.
+
+1. ~ switch(): The current configuration is read before the cleanup. It was read afterwards, and only where the VPN was up, which the cleanup had by then taken down.
+2. ~ test/mercurial_test.rb: + tests for switch().
+3. ~ bin/mercurial: /0.14.0/0.14.1/, and the date.
+
+
 ## 20261229
 
 0.14.0: ~ switch(): --config takes a country code as before, but now is read from the endpoint in the configuration, or from the filename as before if the configuration doesn't conform, and otherwise exits 1.
